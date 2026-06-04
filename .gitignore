@@ -72,6 +72,7 @@ models/*.pkl
 models/*.joblib
 models/*.pt
 models/*.onnx
+models/*.json
 !models/.gitkeep
 
 # MLflow

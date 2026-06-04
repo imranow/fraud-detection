@@ -1,7 +1,7 @@
 """Feature engineering module."""
 
 from fraud_detection.features.pipeline import FeatureEngineer, create_feature_pipeline
-from fraud_detection.features.selection import FeatureSelector, select_features
+from fraud_detection.features.selection import FeatureSelector
 from fraud_detection.features.transformers import (
     AmountFeatures,
     AnomalyScoreFeatures,
@@ -16,7 +16,6 @@ __all__ = [
     "create_feature_pipeline",
     # Selection
     "FeatureSelector",
-    "select_features",
     # Transformers
     "AmountFeatures",
     "TimeFeatures",

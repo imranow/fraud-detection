@@ -373,7 +373,7 @@ def main():
     <div style="text-align: center; padding: 20px 0;">
         <h1 style="font-size: 3rem; margin-bottom: 10px;">🔍 Fraud Detection System</h1>
         <p style="color: rgba(255,255,255,0.7); font-size: 1.2rem;">
-            Real-time ML-powered credit card fraud detection with 96.8% accuracy
+            Real-time ML-powered credit card fraud detection · PR-AUC 0.76 on a leakage-free temporal holdout
         </p>
     </div>
     """, unsafe_allow_html=True)
@@ -425,15 +425,15 @@ def main():
         
         st.markdown("""
         <div class="metric-card">
-            <div class="stat-label">ROC-AUC Score</div>
-            <div class="stat-value">0.968</div>
+            <div class="stat-label">PR-AUC (temporal test)</div>
+            <div class="stat-value">0.76</div>
         </div>
         """, unsafe_allow_html=True)
-        
+
         st.markdown("""
         <div class="metric-card">
             <div class="stat-label">Threshold</div>
-            <div style="color: white; font-size: 1.5rem; font-weight: 600;">0.28</div>
+            <div style="color: white; font-size: 1.5rem; font-weight: 600;">0.33</div>
         </div>
         """, unsafe_allow_html=True)
         
@@ -590,11 +590,13 @@ def main():
     st.markdown("### 🏆 Model Performance")
     
     perf_cols = st.columns(5)
+    # Honest, leakage-free temporal-holdout metrics (PR-AUC is the headline
+    # under 0.17% fraud prevalence; ROC-AUC shown for reference only).
     metrics = [
-        ("ROC-AUC", "0.968", "Discrimination"),
-        ("Recall", "87.8%", "Fraud caught"),
-        ("Precision", "65.6%", "Accuracy"),
-        ("F2 Score", "0.822", "Weighted"),
+        ("PR-AUC", "0.76", "Headline (imbalanced)"),
+        ("ROC-AUC", "0.94", "Reference only"),
+        ("Recall", "73%", "Fraud caught"),
+        ("Precision", "79%", "Of flagged"),
         ("Latency", "<50ms", "P99")
     ]
     

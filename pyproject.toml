@@ -57,6 +57,20 @@ line_length = 88
 known_first_party = ["fraud_detection"]
 skip = [".venv", ".git", "__pycache__"]
 
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]  # line length is enforced by black/formatter
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]      # intentional re-exports
+"scripts/*" = ["E402"]        # sys.path bootstrap before imports
+"tests/*" = ["E402"]
+
 [tool.mypy]
 python_version = "3.10"
 warn_return_any = true

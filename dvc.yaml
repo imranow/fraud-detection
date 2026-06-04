@@ -1,0 +1,33 @@
+# DVC pipeline: data -> trained model -> metrics.
+# Reproduce end-to-end with:  dvc repro
+# Inspect results with:        dvc metrics show   /   dvc metrics diff
+#
+# The raw data is versioned via data/raw/creditcard.csv.dvc; this pipeline
+# turns it into a model artifact and a tracked metrics report so any run is
+# fully reproducible from the pinned code + data + params.
+stages:
+  train:
+    cmd: >-
+      python scripts/train.py
+      --model ${train.model}
+      --split-strategy ${train.split_strategy}
+      --resampling ${train.resampling}
+      --threshold-metric ${train.threshold_metric}
+      --val-size ${train.val_size}
+      --test-size ${train.test_size}
+      --random-state ${train.random_state}
+      --model-out models/model.joblib
+      --no-mlflow
+    deps:
+      - scripts/train.py
+      - src/fraud_detection
+      - data/raw/creditcard.csv
+    params:
+      - train
+    outs:
+      # A single, deterministic artifact path — avoids colliding with the
+      # git-tracked models/.gitkeep and keeps the output reproducible.
+      - models/model.joblib
+    metrics:
+      - reports/metrics.json:
+          cache: false

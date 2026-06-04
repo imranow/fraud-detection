@@ -44,13 +44,11 @@ flowchart TB
     subgraph Application["Application Layer"]
         API[FastAPI Server]
         VALID[Input Validator]
-        AB[A/B Testing]
     end
 
     subgraph ML["ML Pipeline"]
         FE[Feature Engineering]
         MODEL[Random Forest Model]
-        FS[Feature Store]
     end
 
     subgraph Storage["Data Layer"]
@@ -74,11 +72,9 @@ flowchart TB
     LB --> API
     
     API --> VALID
-    VALID --> AB
-    AB --> FE
-    FE --> FS
-    FS --> MODEL
-    
+    VALID --> FE
+    FE --> MODEL
+
     API --> REDIS
     MODEL --> MODEL_REG
     
@@ -121,23 +117,41 @@ curl -X POST https://your-app.up.railway.app/predict \
 
 | Category | Features |
 |----------|----------|
-| **ML/AI** | Random Forest classifier, 48 engineered features, 0.968 ROC-AUC |
+| **ML/AI** | Tree-based classifier, 78 engineered features, leakage-free temporal evaluation |
 | **API** | FastAPI, async, batch predictions, custom thresholds |
 | **Security** | API key auth, rate limiting, input validation |
-| **MLOps** | MLflow tracking, DVC data versioning, automated retraining |
+| **MLOps** | MLflow tracking, DVC pipeline (`dvc repro`), automated retraining |
 | **Monitoring** | Prometheus metrics, Grafana dashboards, Loki logs |
 | **Infrastructure** | Docker, Kubernetes, CI/CD, HPA autoscaling |
-| **Testing** | pytest, Locust load tests, 90%+ coverage |
+| **Testing** | pytest (model-backed API tests), Locust load tests |
 
 ## 📊 Model Performance
 
-| Metric | Value | Description |
-|--------|-------|-------------|
-| **ROC-AUC** | 0.968 | Excellent discrimination |
-| **Recall** | 87.8% | Catches most fraud |
-| **Precision** | 65.6% | Low false positives |
-| **F2 Score** | 0.822 | Recall-weighted |
-| **Latency** | <50ms | P99 response time |
+The dataset is extremely imbalanced (0.17% fraud), so **PR-AUC is the headline
+metric** — ROC-AUC is optimistic at this prevalence and is shown only for
+reference. The model is selected and its threshold tuned on a **validation**
+split; the **held-out test set is scored exactly once**.
+
+**Honest protocol — chronological (temporal) split** (test set is strictly
+later than train, the realistic setting for transactions):
+
+| Metric | Value | Notes |
+|--------|-------|-------|
+| **PR-AUC** | **0.76** | Headline metric under class imbalance |
+| ROC-AUC | 0.94 | For reference only (inflated at 0.17% prevalence) |
+| Recall | 73% | Fraud caught at the operating threshold |
+| Precision | 79% | Of flagged transactions, share that are fraud |
+| F2 Score | 0.74 | Recall-weighted |
+| Threshold | 0.33 | Selected on validation (F2-optimal) |
+
+> **Why these numbers differ from a "0.968 ROC-AUC" claim:** a *random*
+> train/test split leaks future information on temporal data and inflates the
+> score (random-split PR-AUC ≈ 0.80, ROC-AUC ≈ 0.96). The temporal numbers
+> above are the honest, deployment-relevant ones. Reproduce both with
+> `python scripts/train.py --split-strategy temporal|random`.
+
+Live metrics for the currently-served model are always available at
+`GET /model/info` (read from the model artifact, never hardcoded).
 
 ## 📥 Getting the Data
 
@@ -199,6 +213,37 @@ python scripts/download_data.py
 PYTHONPATH=src uvicorn fraud_detection.api.main:app --reload
 ```
 
+### CLI
+
+The package installs a `fraud-detection` console script:
+
+```bash
+fraud-detection version        # print the package version
+fraud-detection generate-key   # generate a new API key
+fraud-detection info           # show served model + held-out metrics
+fraud-detection serve --port 8000   # run the API with uvicorn
+```
+
+## ⚙️ Configuration (environment variables)
+
+All settings are read from the environment, so the defaults are safe for local
+dev and can be hardened for production.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `FRAUD_API_CORS_ORIGINS` | Comma-separated list of allowed CORS origins | `*` |
+| `REQUIRE_AUTH` | Fail closed on protected routes when no keys are set | `false` |
+| `API_KEYS` / `API_KEY` | Valid API key(s); `API_KEYS` is comma-separated, `API_KEY` is a single key | unset (auth disabled) |
+| `FRAUD_API_RPM` | Rate limit: requests per minute | `120` |
+| `FRAUD_API_RPH` | Rate limit: requests per hour | `5000` |
+| `FRAUD_API_BURST` | Rate limit: burst size | value of `FRAUD_API_RPM` |
+| `FRAUD_API_MAX_BODY_BYTES` | Maximum request body size in bytes | `10485760` (10 MiB) |
+| `FRAUD_API_METRICS_REQUIRE_AUTH` | Require an API key for `GET /metrics` | `false` |
+| `FRAUD_API_USE_REDIS` | Back the rate limiter with Redis (else in-memory) | `false` |
+| `REDIS_URL` | Redis connection URL when Redis is enabled | `redis://localhost:6379` |
+| `MLFLOW_TRACKING_URI` | MLflow tracking server / store URI | `mlruns` |
+| `MLFLOW_EXPERIMENT_NAME` | MLflow experiment name | `fraud-detection` |
+
 ## 🔐 API Authentication
 
 ```bash
@@ -209,6 +254,10 @@ PYTHONPATH=src python -c "from fraud_detection.api.auth import generate_api_key;
 # Use in requests
 curl -H "X-API-Key: your-key" http://localhost:8000/predict ...
 ```
+
+By default, auth is **disabled/open** for local dev when no keys are configured.
+Set `REQUIRE_AUTH=true` to **fail closed**: protected endpoints return
+`503 Service Unavailable` until `API_KEYS`/`API_KEY` is set.
 
 ## 📡 API Endpoints
 
@@ -228,7 +277,8 @@ curl -H "X-API-Key: your-key" http://localhost:8000/predict ...
   "is_fraud": false,
   "fraud_probability": 0.0049,
   "risk_level": "LOW",
-  "threshold_used": 0.28,
+  "threshold_used": 0.33,
+  "input_risk_score": 0.04,
   "processing_time_ms": 12.5
 }
 ```
@@ -298,12 +348,38 @@ locust -f tests/load/locustfile.py --host=http://localhost:8000
 ## 🧪 Testing
 
 ```bash
-# Unit tests
-pytest tests/ -v --cov=fraud_detection
+# Install test/dev tooling
+pip install -r requirements-dev.txt
+
+# Unit + API tests (API tests train a small in-memory model via fixtures,
+# so no external model artifact is required)
+PYTHONPATH=src pytest tests/ -v --cov=src/fraud_detection
 
 # Load tests
 locust -f tests/load/locustfile.py --headless -u 50 -r 10 -t 60s
 ```
+
+## 🔁 Reproducibility (DVC pipeline)
+
+```bash
+pip install -r requirements-dev.txt   # includes dvc
+
+# Reproduce data -> model -> metrics from pinned code + data + params.yaml
+dvc repro
+
+# Inspect / compare runs
+dvc metrics show
+dvc metrics diff
+```
+
+`dvc repro` produces the deterministic artifact `models/model.joblib` (plus
+`reports/metrics.json`) from pinned code + data + `params.yaml`. The API serves
+`models/model.joblib` if present, otherwise it falls back to the latest
+`models/*.joblib`.
+
+Training parameters live in [`params.yaml`](params.yaml); the pipeline graph is
+in [`dvc.yaml`](dvc.yaml). Experiments are also tracked in MLflow
+(`mlflow ui` to browse runs).
 
 ## 📝 License
 

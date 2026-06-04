@@ -1,11 +1,15 @@
 [core]
-    remote = origin
+    remote = localremote
     autostage = true
-[remote "origin"]
-    url = s3://fraud-detection-data/dvc
-    # For local development, use local storage
-    # url = /path/to/local/dvc-storage
-['remote "origin"']
-    # region = us-east-1
-    # For GCS: url = gs://bucket-name/path
-    # For Azure: url = azure://container-name/path
+# Default remote is a local directory so `dvc push/pull` works out of the box
+# without cloud credentials. The path below ('../dvc-storage', relative to this
+# .dvc/ directory) does NOT need to exist beforehand -- DVC creates it
+# automatically on the first `dvc push`. This is the intended local default.
+#
+# To use shared/cloud storage instead, add a new remote and make it the
+# default (-d), e.g.:
+#   dvc remote add -d s3remote s3://your-bucket/dvc
+#   dvc remote modify s3remote region us-east-1
+# (GCS: gs://bucket/path, Azure: azure://container/path)
+[remote "localremote"]
+    url = ../dvc-storage

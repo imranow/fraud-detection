@@ -1,6 +1,5 @@
 """Enhanced input validation with anomaly detection for fraud API."""
 
-import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -14,28 +13,28 @@ logger = get_logger(__name__)
 @dataclass
 class FeatureBounds:
     """Statistical bounds for a feature."""
-    
+
     name: str
     mean: float
     std: float
     min_val: float
     max_val: float
-    
+
     # How many standard deviations before flagging as anomaly
     n_sigma: float = 3.0
-    
+
     @property
     def lower_bound(self) -> float:
         return max(self.min_val, self.mean - self.n_sigma * self.std)
-    
+
     @property
     def upper_bound(self) -> float:
         return min(self.max_val, self.mean + self.n_sigma * self.std)
-    
+
     def is_within_bounds(self, value: float) -> bool:
         """Check if value is within expected bounds."""
         return self.lower_bound <= value <= self.upper_bound
-    
+
     def get_deviation(self, value: float) -> float:
         """Get number of standard deviations from mean."""
         if self.std == 0:
@@ -46,15 +45,15 @@ class FeatureBounds:
 @dataclass
 class ValidationResult:
     """Result of input validation."""
-    
+
     is_valid: bool
     warnings: List[str] = field(default_factory=list)
     anomalies: Dict[str, float] = field(default_factory=dict)
     risk_score: float = 0.0
-    
+
     def add_warning(self, message: str) -> None:
         self.warnings.append(message)
-    
+
     def add_anomaly(self, feature: str, deviation: float) -> None:
         self.anomalies[feature] = deviation
 
@@ -62,8 +61,12 @@ class ValidationResult:
 # Pre-computed statistics from training data (V1-V28 are PCA-transformed)
 # These bounds are based on the credit card fraud dataset
 DEFAULT_FEATURE_BOUNDS = {
-    "Time": FeatureBounds("Time", mean=94813.0, std=47488.0, min_val=0.0, max_val=172800.0),
-    "Amount": FeatureBounds("Amount", mean=88.35, std=250.12, min_val=0.0, max_val=25691.16),
+    "Time": FeatureBounds(
+        "Time", mean=94813.0, std=47488.0, min_val=0.0, max_val=172800.0
+    ),
+    "Amount": FeatureBounds(
+        "Amount", mean=88.35, std=250.12, min_val=0.0, max_val=25691.16
+    ),
     "V1": FeatureBounds("V1", mean=0.0, std=1.96, min_val=-56.41, max_val=2.45),
     "V2": FeatureBounds("V2", mean=0.0, std=1.65, min_val=-72.72, max_val=22.06),
     "V3": FeatureBounds("V3", mean=0.0, std=1.52, min_val=-48.33, max_val=9.38),
@@ -97,7 +100,7 @@ DEFAULT_FEATURE_BOUNDS = {
 
 class InputValidator:
     """Validate and detect anomalies in transaction inputs."""
-    
+
     def __init__(
         self,
         feature_bounds: Optional[Dict[str, FeatureBounds]] = None,
@@ -106,7 +109,7 @@ class InputValidator:
     ):
         """
         Initialize the validator.
-        
+
         Args:
             feature_bounds: Dictionary of feature bounds (uses defaults if not provided)
             anomaly_threshold: Number of std deviations to flag as anomaly
@@ -115,104 +118,108 @@ class InputValidator:
         self.feature_bounds = feature_bounds or DEFAULT_FEATURE_BOUNDS
         self.anomaly_threshold = anomaly_threshold
         self.max_anomalies = max_anomalies
-    
+
     def validate(self, transaction: Dict[str, Any]) -> ValidationResult:
         """
         Validate a transaction input.
-        
+
         Args:
             transaction: Dictionary of feature names to values
-            
+
         Returns:
             ValidationResult with validity flag, warnings, and anomaly details
         """
         result = ValidationResult(is_valid=True)
         total_deviation = 0.0
-        
+
         # Check each feature
         for feature, bounds in self.feature_bounds.items():
             if feature not in transaction:
                 continue
-            
+
             value = transaction[feature]
-            
+
             # Check for non-numeric values
             if not isinstance(value, (int, float)):
                 result.is_valid = False
-                result.add_warning(f"{feature}: expected numeric value, got {type(value).__name__}")
+                result.add_warning(
+                    f"{feature}: expected numeric value, got {type(value).__name__}"
+                )
                 continue
-            
+
             # Check for NaN/Inf
             if np.isnan(value) or np.isinf(value):
                 result.is_valid = False
                 result.add_warning(f"{feature}: contains NaN or Inf")
                 continue
-            
+
             # Check bounds
             deviation = bounds.get_deviation(value)
-            
+
             if deviation > self.anomaly_threshold:
                 result.add_anomaly(feature, deviation)
                 result.add_warning(
                     f"{feature}: value {value:.4f} is {deviation:.1f}σ from expected "
                     f"(mean={bounds.mean:.4f}, std={bounds.std:.4f})"
                 )
-            
+
             total_deviation += deviation
-        
+
         # Calculate overall risk score
         n_features = len([f for f in self.feature_bounds if f in transaction])
         if n_features > 0:
             avg_deviation = total_deviation / n_features
             result.risk_score = min(1.0, avg_deviation / (2 * self.anomaly_threshold))
-        
+
         # Flag as potentially invalid if too many anomalies
         if len(result.anomalies) >= self.max_anomalies:
             result.add_warning(
                 f"Transaction has {len(result.anomalies)} anomalous features - "
                 "input may be malformed or adversarial"
             )
-        
+
         return result
-    
+
     def validate_batch(
         self,
         transactions: List[Dict[str, Any]],
     ) -> Tuple[List[ValidationResult], Dict[str, Any]]:
         """
         Validate a batch of transactions.
-        
+
         Returns:
             Tuple of (individual results, batch summary)
         """
         results = [self.validate(t) for t in transactions]
-        
+
         summary = {
             "total": len(transactions),
             "valid": sum(1 for r in results if r.is_valid),
             "with_warnings": sum(1 for r in results if r.warnings),
             "high_risk": sum(1 for r in results if r.risk_score > 0.5),
-            "avg_risk_score": np.mean([r.risk_score for r in results]) if results else 0,
+            "avg_risk_score": (
+                np.mean([r.risk_score for r in results]) if results else 0
+            ),
         }
-        
+
         return results, summary
-    
+
     def get_feature_report(self, transaction: Dict[str, Any]) -> Dict[str, Dict]:
         """
         Get detailed report on each feature.
-        
+
         Returns:
             Dictionary with feature analysis
         """
         report = {}
-        
+
         for feature, bounds in self.feature_bounds.items():
             if feature not in transaction:
                 continue
-            
+
             value = transaction[feature]
             deviation = bounds.get_deviation(value)
-            
+
             report[feature] = {
                 "value": value,
                 "mean": bounds.mean,
@@ -222,7 +229,7 @@ class InputValidator:
                 "lower_bound": bounds.lower_bound,
                 "upper_bound": bounds.upper_bound,
             }
-        
+
         return report
 
 

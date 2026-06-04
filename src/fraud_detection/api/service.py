@@ -15,7 +15,7 @@ logger = get_logger(__name__)
 
 class ModelService:
     """Service for loading models and making predictions.
-    
+
     Handles model loading, feature engineering, and inference
     for the fraud detection API.
     """
@@ -31,22 +31,26 @@ class ModelService:
     def __init__(
         self,
         model_path: Optional[Path] = None,
-        threshold: float = 0.28,  # Optimal from training
+        threshold: Optional[float] = None,
     ):
         """
         Initialize the model service.
-        
+
         Args:
             model_path: Path to the model file
-            threshold: Classification threshold
+            threshold: Classification threshold override. If None, the threshold
+                bundled with the model artifact (chosen on validation data) is
+                used; falls back to 0.5 only for legacy artifacts.
         """
         self.model_path = model_path
-        self.threshold = threshold
-        
+        self._threshold_override = threshold
+        self.threshold = threshold if threshold is not None else 0.5
+
         self._model = None
         self._model_name: str = ""
         self._feature_names: List[str] = []
         self._training_metrics: dict = {}
+        self._eval_metrics: dict = {}
         self._feature_engineer: Optional[FeatureEngineer] = None
         self._feature_selector: Optional[FeatureSelector] = None
         self._is_loaded: bool = False
@@ -54,38 +58,61 @@ class ModelService:
     def load(self, model_path: Optional[Path] = None) -> None:
         """
         Load the model from disk.
-        
+
         Args:
             model_path: Optional override path
         """
         path = model_path or self.model_path
-        
+
         if path is None:
-            # Try to find the best model in models directory
+            # Prefer the stable DVC-produced artifact, else the latest model.
             models_dir = Path("models")
             if models_dir.exists():
-                model_files = list(models_dir.glob("random_forest_*.joblib"))
-                if model_files:
-                    path = sorted(model_files)[-1]  # Latest model
+                stable = models_dir / "model.joblib"
+                if stable.exists():
+                    path = stable
+                else:
+                    model_files = sorted(models_dir.glob("*.joblib"))
+                    if model_files:
+                        path = model_files[-1]
+                if path is not None:
                     logger.info(f"Auto-selected model: {path}")
-        
+
         if path is None or not Path(path).exists():
             raise FileNotFoundError(f"Model not found: {path}")
-        
+
         logger.info(f"Loading model from {path}")
-        
+
         artifact = joblib.load(path)
-        
+
         self._model = artifact["model"]
         self._model_name = artifact.get("model_name", "unknown")
         self._feature_names = artifact.get("feature_names", [])
         self._training_metrics = artifact.get("training_metrics", {})
-        
-        # Initialize feature engineer for consistent preprocessing
-        self._feature_engineer = FeatureEngineer()
-        
+        self._eval_metrics = artifact.get("eval_metrics", {})
+
+        # Use the FITTED feature engineer bundled with the model. Fitting at
+        # inference time leaks across requests and silently drops the
+        # label-derived anomaly features, causing train/serve skew.
+        self._feature_engineer = artifact.get("feature_engineer")
+        if self._feature_engineer is None:
+            raise ValueError(
+                "Model artifact has no fitted feature_engineer. Retrain with "
+                "scripts/train.py so preprocessing is bundled with the model."
+            )
+
+        # Threshold: explicit override > bundled threshold > 0.5 fallback.
+        bundled_threshold = artifact.get("threshold")
+        if self._threshold_override is not None:
+            self.threshold = self._threshold_override
+        elif bundled_threshold is not None:
+            self.threshold = bundled_threshold
+
         self._is_loaded = True
-        logger.info(f"Model loaded: {self._model_name} with {len(self._feature_names)} features")
+        logger.info(
+            f"Model loaded: {self._model_name} with {len(self._feature_names)} "
+            f"features (threshold={self.threshold:.3f})"
+        )
 
     def predict(
         self,
@@ -93,59 +120,63 @@ class ModelService:
     ) -> List[Tuple[bool, float, str]]:
         """
         Make predictions on transactions.
-        
+
         Args:
             transactions: List of transaction dictionaries
-            
+
         Returns:
             List of (is_fraud, probability, risk_level) tuples
         """
         if not self._is_loaded:
             raise RuntimeError("Model not loaded. Call load() first.")
-        
+
         # Convert to DataFrame
         df = pd.DataFrame(transactions)
-        
-        # Apply feature engineering
-        if self._feature_engineer is not None:
-            try:
-                df_fe = self._feature_engineer.fit_transform(df)
-            except Exception as e:
-                logger.warning(f"Feature engineering failed, using raw features: {e}")
-                df_fe = df
-        else:
-            df_fe = df
-        
-        # Select only the features the model was trained on
+
+        # Apply the FITTED feature engineer (transform only — never fit at
+        # inference). This guarantees the same columns and statistics as
+        # training, including the label-derived anomaly features.
+        df_fe = self._feature_engineer.transform(df)
+
+        # Defensive check: with a correctly bundled engineer there should be no
+        # missing features. If there are, fail loudly rather than silently
+        # zero-filling, which would produce wrong-but-confident predictions.
         missing_features = set(self._feature_names) - set(df_fe.columns)
         if missing_features:
-            logger.warning(f"Missing features: {missing_features}")
-            # Add missing features as zeros (not ideal but prevents errors)
-            for feat in missing_features:
-                df_fe[feat] = 0
-        
+            raise RuntimeError(
+                f"Feature mismatch at inference: missing {sorted(missing_features)}. "
+                "The model artifact and feature engineer are out of sync."
+            )
+
         # Ensure correct column order
         X = df_fe[self._feature_names]
-        
+
+        # Guard against non-finite engineered features (e.g. from extreme but
+        # schema-valid inputs). Raising here lets the API return a clean 422
+        # instead of a confident-but-garbage prediction or an opaque 500.
+        if not np.isfinite(X.to_numpy(dtype=float)).all():
+            raise ValueError("Engineered features contain non-finite values")
+
         # Get probabilities
         probabilities = self._model.predict_proba(X)[:, 1]
-        
+
         # Create predictions
         results = []
         for prob in probabilities:
-            is_fraud = prob >= self.threshold
+            prob = float(prob)
+            is_fraud = bool(prob >= self.threshold)
             risk_level = self._get_risk_level(prob)
-            results.append((is_fraud, float(prob), risk_level))
-        
+            results.append((is_fraud, prob, risk_level))
+
         return results
 
     def predict_single(self, transaction: dict) -> Tuple[bool, float, str]:
         """
         Make prediction on a single transaction.
-        
+
         Args:
             transaction: Transaction dictionary
-            
+
         Returns:
             Tuple of (is_fraud, probability, risk_level)
         """
@@ -180,8 +211,13 @@ class ModelService:
 
     @property
     def training_metrics(self) -> dict:
-        """Get training metrics."""
+        """Get training metrics (e.g. training time, n_samples, n_features)."""
         return self._training_metrics
+
+    @property
+    def eval_metrics(self) -> dict:
+        """Get held-out evaluation metrics bundled with the model artifact."""
+        return self._eval_metrics
 
 
 # Global model service instance
@@ -196,8 +232,14 @@ def get_model_service() -> ModelService:
     return _model_service
 
 
-def init_model_service(model_path: Optional[Path] = None, threshold: float = 0.28) -> ModelService:
-    """Initialize the global model service."""
+def init_model_service(
+    model_path: Optional[Path] = None, threshold: Optional[float] = None
+) -> ModelService:
+    """Initialize the global model service.
+
+    When ``threshold`` is None the threshold bundled with the model artifact
+    (selected on validation data) is used.
+    """
     global _model_service
     _model_service = ModelService(model_path=model_path, threshold=threshold)
     _model_service.load()

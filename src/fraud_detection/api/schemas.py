@@ -8,10 +8,10 @@ from pydantic import BaseModel, Field
 
 class TransactionInput(BaseModel):
     """Input schema for a single transaction prediction."""
-    
+
     # Time field (seconds from first transaction)
     Time: float = Field(..., description="Seconds since first transaction in dataset")
-    
+
     # V1-V28 PCA components
     V1: float = Field(..., description="PCA component V1")
     V2: float = Field(..., description="PCA component V2")
@@ -41,7 +41,7 @@ class TransactionInput(BaseModel):
     V26: float = Field(..., description="PCA component V26")
     V27: float = Field(..., description="PCA component V27")
     V28: float = Field(..., description="PCA component V28")
-    
+
     # Amount
     Amount: float = Field(..., ge=0, description="Transaction amount")
 
@@ -84,7 +84,7 @@ class TransactionInput(BaseModel):
 
 class BatchTransactionInput(BaseModel):
     """Input schema for batch predictions."""
-    
+
     transactions: List[TransactionInput] = Field(
         ...,
         min_length=1,
@@ -95,7 +95,7 @@ class BatchTransactionInput(BaseModel):
 
 class PredictionOutput(BaseModel):
     """Output schema for a single prediction."""
-    
+
     is_fraud: bool = Field(..., description="Fraud prediction (True/False)")
     fraud_probability: float = Field(
         ...,
@@ -108,6 +108,15 @@ class PredictionOutput(BaseModel):
         description="Risk level: LOW, MEDIUM, HIGH, CRITICAL",
     )
     threshold_used: float = Field(..., description="Classification threshold used")
+    input_risk_score: Optional[float] = Field(
+        None,
+        ge=0,
+        le=1,
+        description="Input anomaly score from statistical validation (0-1)",
+    )
+    processing_time_ms: Optional[float] = Field(
+        None, description="Server-side processing time in milliseconds"
+    )
 
     class Config:
         json_schema_extra = {
@@ -116,13 +125,15 @@ class PredictionOutput(BaseModel):
                 "fraud_probability": 0.847,
                 "risk_level": "CRITICAL",
                 "threshold_used": 0.28,
+                "input_risk_score": 0.12,
+                "processing_time_ms": 3.4,
             }
         }
 
 
 class BatchPredictionOutput(BaseModel):
     """Output schema for batch predictions."""
-    
+
     predictions: List[PredictionOutput]
     total_transactions: int
     fraud_detected: int
@@ -131,7 +142,7 @@ class BatchPredictionOutput(BaseModel):
 
 class HealthResponse(BaseModel):
     """Health check response."""
-    
+
     status: str = Field(..., description="Service status")
     model_loaded: bool = Field(..., description="Whether model is loaded")
     model_name: str = Field(..., description="Name of loaded model")
@@ -141,7 +152,7 @@ class HealthResponse(BaseModel):
 
 class ModelInfoResponse(BaseModel):
     """Model information response."""
-    
+
     model_name: str
     n_features: int
     feature_names: List[str]

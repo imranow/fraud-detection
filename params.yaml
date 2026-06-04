@@ -1,0 +1,10 @@
+# Training parameters for the DVC pipeline.
+# Change a value here and `dvc repro` re-runs the affected stages.
+train:
+  model: all                  # random_forest | gradient_boosting | logistic_regression | all
+  split_strategy: temporal    # temporal (honest) | random (ablation only)
+  resampling: class_weight    # class_weight | smote | none
+  threshold_metric: f2        # f1 | f2 | recall | cost
+  val_size: 0.15
+  test_size: 0.15
+  random_state: 42
